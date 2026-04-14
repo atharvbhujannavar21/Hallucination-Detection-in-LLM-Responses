@@ -1,41 +1,27 @@
 from groq import Groq
 import os
-from config import MODEL_NAME, TEMPERATURE, MAX_TOKENS
-
-from dotenv import load_dotenv
-load_dotenv()
+from config import MODEL_NAME, MAX_TOKENS
 
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-SYSTEM_PROMPT = """
-You are a factual assistant.
 
-Instructions:
-- Answer ONLY using the provided context
-- Do NOT ask questions
-- Do NOT say "I don't know"
-- Write clear, factual, declarative sentences
-"""
-
-def generate_response(query, context):
+def generate_response(query):
+    """
+    FREE generation (no context) → allows hallucination
+    """
 
     prompt = f"""
-Context:
-{context}
+Answer the following question clearly and completely:
 
-Question:
 {query}
-
-Answer:
 """
 
     response = client.chat.completions.create(
         model=MODEL_NAME,
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt}
         ],
-        temperature=TEMPERATURE,
+        temperature=0.7,   # 🔥 allows hallucination
         max_tokens=MAX_TOKENS
     )
 

@@ -1,4 +1,3 @@
-from retrieval.wiki_retriever import retrieve_wikipedia
 from generation.llm_generator import generate_response
 from claims.claim_extractor import extract_claims
 from verification.evidence_retriever import retrieve_evidence
@@ -6,63 +5,67 @@ from verification.nli_model import classify_nli
 from scoring.scorer import compute_score
 
 
-# 🔧 Clean query (VERY IMPORTANT)
-def clean_query(query):
-    query = query.lower()
-    query = query.replace("tell me about", "")
-    query = query.replace("who is", "")
-    query = query.strip()
-    return query.title()
+# 🔥 Extract entity
+def extract_entities(query):
+    import re
+
+    words = re.findall(r'[A-Z][a-z]+', query)
+
+    ignore = ["Describe", "What", "Who", "Explain", "Tell"]
+    words = [w for w in words if w not in ignore]
+
+    entities = []
+
+    i = 0
+    while i < len(words) - 1:
+        entities.append(words[i] + " " + words[i+1])
+        i += 2
+
+    return entities
 
 
 def run_pipeline(query):
     print(f"\n[Query]: {query}")
 
-    # 🔧 Step 0: Clean query
-    clean_q = clean_query(query)
-    print("[Cleaned Query]:", clean_q)
+    # ==============================
+    # Extract main entity
+    # ==============================
+    entities = extract_entities(query)
+
+    if entities:
+        print("[Extracted Entities]:", entities)
+        clean_q = entities[0]
+    else:
+        clean_q = query
+
+    print("[Main Entity]:", clean_q)
 
     # ==============================
-    # Step 1: Retrieval (RAG)
+    # Step 1: LLM (FREE)
     # ==============================
-    context = retrieve_wikipedia(clean_q)
-
-    if not context:
-        print("\n❌ No context retrieved. Aborting.")
-        return 0.0
-
-    print("\n[Context Retrieved]:\n", context[:500])
-
-    # 🚨 Sanity check (IMPORTANT)
-    if clean_q.lower().split()[0] not in context.lower():
-        print("\n⚠️ WARNING: Retrieved context may be incorrect!")
-
-    # ==============================
-    # Step 2: Generation
-    # ==============================
-    response = generate_response(clean_q, context)
+    response = generate_response(query)
 
     if not response:
-        print("\n❌ LLM returned empty response.")
-        return 0.0
+        print("❌ LLM returned empty response.")
+        return
 
     print("\n[LLM Response]:\n", response)
 
     # ==============================
-    # Step 3: Claim Extraction
+    # Step 2: Claim Extraction
     # ==============================
     claims = extract_claims(response)
 
     if not claims:
-        print("\n❌ No valid claims extracted.")
-        return 0.0
+        print("⚠️ No claims extracted")
+        return
 
     print("\n[Claims]:")
     for c in claims:
         print("-", c)
 
     # ==============================
-    # Step 4: Verification
+    # Step 3: Verification
     # ==============================
     labels = []
     print("\n[Verification]:")
@@ -70,42 +73,42 @@ def run_pipeline(query):
     for claim in claims:
         print(f"\n🔍 Checking Claim: {claim}")
 
+        # 🔥 Entity-based retrieval
         evidence = retrieve_evidence(claim, clean_q)
 
         if not evidence:
-            print("⚠️ No evidence found → marking as neutral")
+            print("⚠️ No evidence found → neutral")
             labels.append("neutral")
             continue
 
         label = classify_nli(claim, evidence)
 
         print("Label:", label)
-
         labels.append(label)
 
     # ==============================
-    # Step 5: Scoring
+    # Step 4: Scoring
     # ==============================
     score = compute_score(labels)
 
     print(f"\n[Hallucination Score]: {score:.2f}")
 
+    print("\n[Label Summary]:")
+    print("Entailment:", labels.count("entailment"))
+    print("Neutral:", labels.count("neutral"))
+    print("Contradiction:", labels.count("contradiction"))
+
     # ==============================
-    # Final Interpretation
+    # Final Result
     # ==============================
     if score >= 0.8:
         print("✅ Response is factually correct")
     elif score >= 0.5:
-        print("⚠️ Response is mostly correct (minor uncertainty)")
-    elif score >= 0.25:
-        print("⚠️ Response is partially grounded")
+        print("⚠️ Response is mostly correct")
     else:
         print("❌ Response is hallucinated")
 
 
-# ==============================
-# ENTRY POINT
-# ==============================
 if __name__ == "__main__":
     query = input("Enter your query: ")
     run_pipeline(query)
