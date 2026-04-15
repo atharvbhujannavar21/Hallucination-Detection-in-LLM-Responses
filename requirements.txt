@@ -1,0 +1,7 @@
+groq
+nltk
+streamlit
+torch
+torchvision
+transformers<5
+wikipedia

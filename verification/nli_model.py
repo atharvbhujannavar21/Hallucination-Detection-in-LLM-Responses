@@ -1,36 +1,88 @@
-from transformers import pipeline
+import re
+
 import nltk
+import torch
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-nli_pipeline = pipeline("text-classification", model="facebook/bart-large-mnli")
+from config import (
+    NLI_AUTO_ENTAILMENT_OVERLAP,
+    NLI_MAX_UNSUPPORTED_CLAIM_RATIO,
+    NLI_MIN_CONTRADICTION_OVERLAP,
+    NLI_SOFT_ENTAILMENT_OVERLAP,
+)
+
+MODEL_NAME = "facebook/bart-large-mnli"
+tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+model = AutoModelForSequenceClassification.from_pretrained(MODEL_NAME)
 
 
-# 🔥 Normalize claim (IMPORTANT FIX)
-def normalize_claim(claim):
-    remove_words = [
-        "renowned", "groundbreaking", "revolutionized",
-        "our understanding", "the universe",
-        "significantly", "major", "important"
+def normalize_for_matching(text):
+    return {
+        token
+        for token in re.findall(r"\b[a-zA-Z]{3,}\b", text.lower())
+        if token not in {
+            "this", "that", "with", "from", "were", "their", "about", "some",
+            "most", "important", "known", "best", "such", "into", "also", "which",
+            "modern", "physics", "space", "time"
+        }
+    }
+
+
+def token_overlap_ratio(claim, evidence):
+    claim_tokens = normalize_for_matching(claim)
+    evidence_tokens = normalize_for_matching(evidence)
+
+    if not claim_tokens:
+        return 0.0
+
+    return len(claim_tokens & evidence_tokens) / len(claim_tokens)
+
+
+def unsupported_claim_ratio(claim, evidence):
+    claim_tokens = normalize_for_matching(claim)
+    evidence_tokens = normalize_for_matching(evidence)
+
+    if not claim_tokens:
+        return 0.0
+
+    unsupported = claim_tokens - evidence_tokens
+    return len(unsupported) / len(claim_tokens)
+
+
+def has_conflicting_keywords(claim, evidence):
+    claim_tokens = normalize_for_matching(claim)
+    evidence_tokens = normalize_for_matching(evidence)
+
+    conflict_pairs = [
+        ({"artificial", "manmade", "constructed"}, {"natural", "strait"}),
+        ({"canal"}, {"strait"}),
+        ({"freshwater", "river"}, {"saltwater", "sea", "gulf", "ocean"}),
+        ({"tunnel", "railway"}, {"shipping", "waterway"}),
     ]
 
-    claim = claim.lower()
+    for claim_side, evidence_side in conflict_pairs:
+        if (claim_tokens & claim_side) and (evidence_tokens & evidence_side):
+            return True
 
-    for w in remove_words:
-        claim = claim.replace(w, "")
-
-    return claim.strip()
+    return False
 
 
-# 🔥 Better sentence selection
 def get_relevant_sentence(claim, evidence):
-    sentences = nltk.sent_tokenize(evidence)
+    if not evidence:
+        return ""
 
-    claim_words = set(claim.lower().split())
+    # Retrieval already returns a compact evidence window.
+    if len(nltk.sent_tokenize(evidence)) <= 3:
+        return evidence.strip()
+
+    sentences = nltk.sent_tokenize(evidence)
+    claim_words = normalize_for_matching(claim)
 
     best_sent = ""
-    max_overlap = 0
+    max_overlap = -1
 
     for sent in sentences:
-        sent_words = set(sent.lower().split())
+        sent_words = normalize_for_matching(sent)
         overlap = len(claim_words & sent_words)
 
         if overlap > max_overlap:
@@ -44,25 +96,33 @@ def classify_nli(claim, evidence):
     if not evidence:
         return "neutral"
 
-    # 🔥 normalize claim BEFORE NLI
-    claim = normalize_claim(claim)
-
     evidence_sent = get_relevant_sentence(claim, evidence)
     print("Evidence used:", evidence_sent)
+    overlap_ratio = token_overlap_ratio(claim, evidence_sent)
+    unsupported_ratio = unsupported_claim_ratio(claim, evidence_sent)
 
-    result = nli_pipeline({
-        "text": claim,
-        "text_pair": evidence_sent
-    })
+    inputs = tokenizer(evidence_sent, claim, return_tensors="pt", truncation=True)
 
-    if isinstance(result, list):
-        result = result[0]
+    with torch.no_grad():
+        logits = model(**inputs).logits
 
-    label = result['label'].lower()
+    label_id = int(torch.argmax(logits, dim=-1)[0])
+    label = model.config.id2label[label_id].lower()
 
-    if "entailment" in label:
-        return "entailment"
-    elif "contradiction" in label:
+    if has_conflicting_keywords(claim, evidence_sent) and overlap_ratio >= NLI_MIN_CONTRADICTION_OVERLAP:
         return "contradiction"
-    else:
-        return "neutral"
+
+    if overlap_ratio >= NLI_AUTO_ENTAILMENT_OVERLAP and unsupported_ratio <= NLI_MAX_UNSUPPORTED_CLAIM_RATIO:
+        return "entailment"
+
+    if "entailment" in label and unsupported_ratio <= NLI_MAX_UNSUPPORTED_CLAIM_RATIO:
+        return "entailment"
+    if (
+        overlap_ratio >= NLI_SOFT_ENTAILMENT_OVERLAP
+        and unsupported_ratio <= NLI_MAX_UNSUPPORTED_CLAIM_RATIO
+        and "contradiction" not in label
+    ):
+        return "entailment"
+    if "contradiction" in label and overlap_ratio >= NLI_MIN_CONTRADICTION_OVERLAP:
+        return "contradiction"
+    return "neutral"

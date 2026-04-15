@@ -6,22 +6,30 @@ def extract_claims(text):
     claims = []
 
     for s in sentences:
-        s = s.strip()
+        s = re.sub(r"^\s*[-*•\d.)]+\s*", "", s.strip())
+        s = re.sub(r"\s+", " ", s)
 
-        # ❌ Remove markdown / headings
+        # Remove markdown / headings.
         if s.startswith("**") or s.endswith("**"):
             continue
 
-        # ❌ Remove very short text
+        # Remove very short text.
         if len(s.split()) < 5:
             continue
 
-        # ❌ Remove incomplete phrases
-        if not s.endswith("."):
+        # Keep only complete declarative sentences.
+        if not re.search(r"[.!?]$", s):
             continue
 
-        # ❌ Remove weird fragments
-        if re.match(r'^[^a-zA-Z]*$', s):
+        if s.endswith("?"):
+            continue
+
+        # Remove weird fragments.
+        if re.match(r"^[^a-zA-Z]*$", s):
+            continue
+
+        lowered = s.lower()
+        if lowered.startswith(("in conclusion", "overall", "to summarize")):
             continue
 
         claims.append(s)
